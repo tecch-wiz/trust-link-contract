@@ -1158,11 +1158,9 @@ impl Escrow {
         caller: Address,
         new_admin: Address,
     ) -> Result<(), ContractError> {
-        // #1246: Reject self-assignment before consuming the timelock slot.
-        let current_admin = require_admin(&env)?;
-        if new_admin == current_admin {
-            return Err(ContractError::SameAddress);
-        }
+        // #1453: reject zero-address and role conflicts (fee collector,
+        // treasury, pending rotations) before consuming the timelock slot.
+        validate_admin_change(&env, &storage::read_global_config(&env), &new_admin)?;
         let mut params = Vec::new(&env);
         params.push_back(new_admin.into_val(&env));
         queue_timelock_op(&env, &caller, TimelockOperation::SetAdmin as u32, params)
@@ -1173,14 +1171,14 @@ impl Escrow {
         caller: Address,
         new_admin: Address,
     ) -> Result<(), ContractError> {
+        // #1453: re-validate at execution time — the fee collector or
+        // treasury may have rotated while the proposal matured.
+        validate_admin_change(&env, &storage::read_global_config(&env), &new_admin)?;
         let mut params = Vec::new(&env);
         params.push_back(new_admin.into_val(&env));
         let _proposal = execute_timelock_op(&env, &caller, TimelockOperation::SetAdmin, params)?;
 
         let old_admin = require_admin(&env)?;
-        if new_admin == old_admin {
-            return Err(ContractError::SameAddress);
-        }
         env.storage().instance().set(&DataKey::Admin, &new_admin);
         // #1234: the incoming admin must not inherit any queued changes from
         // the predecessor (fee changes, upgrades, allowlist edits, …).
@@ -1942,9 +1940,8 @@ impl Escrow {
     pub fn set_admin(env: Env, new_admin: Address) -> Result<(), ContractError> {
         let old_admin = require_admin(&env)?;
         old_admin.require_auth();
-        if new_admin == old_admin {
-            return Err(ContractError::SameAddress);
-        }
+        // #1453: same role-separation checks as the timelocked path.
+        validate_admin_change(&env, &storage::read_global_config(&env), &new_admin)?;
         env.storage().instance().set(&DataKey::Admin, &new_admin);
         // Same invariant as the timelocked `execute_set_admin` path (#1234).
         clear_all_timelock_proposals(&env, &new_admin);
